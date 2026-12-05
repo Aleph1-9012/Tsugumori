@@ -39,7 +39,7 @@ def run_qml_case(body: str, name: str) -> subprocess.CompletedProcess:
 
 NOTIFICATION_METHODS = extract_functions(
     NOTIFICATIONS_QML.read_text(encoding="utf-8"),
-    "record", "popupTimeout", "entryIndex", "removeEntry",
+    "record", "popupTimeout", "entryIndex", "removeEntry", "liveNotification",
     "dismiss", "activate", "clearAll")
 
 NOTIFICATION_OBSERVERS = re.search(
@@ -70,6 +70,7 @@ FAKES = """
         })
         n.dismiss = function() { n.tracked = false; n.dismissed = true }
         n.expire = function() { n.tracked = false; n.expired = true }
+        if (n.tracked) root.liveNotifications = root.liveNotifications.concat([n])
         return n
     }
 """
@@ -82,8 +83,10 @@ import QtQml.Models
 TestCase {
     id: root
     name: "NotificationHistory"
-    property var history: []
+    QtObject { id: session; property string savedHistory: "[]" }
+    readonly property var history: JSON.parse(session.savedHistory)
     property var tracked: []
+    property var liveNotifications: tracked
     readonly property int defaultTimeout: 5000
     readonly property int criticalTimeout: 10000
 

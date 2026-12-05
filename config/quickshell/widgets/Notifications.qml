@@ -30,6 +30,19 @@ Scope {
     readonly property int defaultTimeout: 5000
     readonly property int criticalTimeout: 10000
 
+    // Copy only history data between QML engines. Look up live actions on the server.
+    PersistentProperties {
+        id: session
+        reloadableId: "tsugumori-notification-history"
+        property string savedHistory: "[]"
+        property bool dndEnabled: false
+        onReloaded: root.historyRestored = true
+    }
+
+    readonly property var history: JSON.parse(session.savedHistory)
+    property alias dndEnabled: session.dndEnabled
+    property bool historyRestored: false
+
     NotificationServer {
         id: notifServer
 
@@ -42,6 +55,11 @@ Scope {
 
         onNotification: (n) => {
             n.tracked = true;
+            if (n.lastGeneration) {
+                // An older config can hand over live popups without a snapshot.
+                if (!root.historyRestored && root.entryIndex(n.id) < 0) root.record(n)
+                return
+            }
             root.record(n)
             if (root.dndEnabled) {
                 n.tracked = false
@@ -50,10 +68,7 @@ Scope {
     }
 
     readonly property var tracked: notifServer.trackedNotifications
-
-    // ─── Persistent in-memory history (max 50, FIFO) ───
-    property var history: []
-    property bool dndEnabled: false
+    readonly property var liveNotifications: tracked.values
 
     // Add a notification to the front of the history, deduplicated by id.
     function record(n) {
@@ -88,14 +103,13 @@ Scope {
             desktopEntry: n.desktopEntry || "",
             hasImage: (n.image || "") !== "",
             actions: actionNames,
-            ts: Date.now(),
-            ref: n
+            ts: Date.now()
         }
         var list = [entry]
         for (var i = 0; i < root.history.length && list.length < 50; i++) {
             if (root.history[i].id !== n.id) list.push(root.history[i])
         }
-        root.history = list
+        session.savedHistory = JSON.stringify(list)
     }
 
     // Replacement notifications update in place. Connections follow the
@@ -144,24 +158,28 @@ Scope {
         if (index < 0) return null
         var list = root.history.slice()
         var entry = list.splice(index, 1)[0]
-        root.history = list
+        session.savedHistory = JSON.stringify(list)
         return entry
+    }
+
+    function liveNotification(id) {
+        return root.liveNotifications.find(n => n.id === id)
     }
 
     // Remove an entry and dismiss its notification. Never invokes an action.
     function dismiss(id) {
-        var entry = root.removeEntry(id)
-        if (entry && entry.ref && entry.ref.tracked) {
-            entry.ref.dismiss()
-        }
+        if (!root.removeEntry(id)) return
+
+        const notification = root.liveNotification(id)
+        if (notification) notification.dismiss()
     }
 
     // Run the notification's default action, then remove the entry. The
     // ActionInvoked handler already closes non-resident notifications.
     function activate(id) {
-        var entry = root.removeEntry(id)
-        if (!entry || !entry.ref || !entry.ref.tracked) return
-        var ref = entry.ref
+        if (!root.removeEntry(id)) return
+        const ref = root.liveNotification(id)
+        if (!ref) return
         if (ref.actions) {
             for (var i = 0; i < ref.actions.length; i++) {
                 if (ref.actions[i].identifier === "default") {
@@ -176,12 +194,12 @@ Scope {
     }
 
     function clearAll() {
-        var entries = root.history
-        root.history = []
-        for (var i = 0; i < entries.length; i++) {
-            if (entries[i].ref && entries[i].ref.tracked) {
-                entries[i].ref.dismiss()
-            }
+        const entries = root.history
+        session.savedHistory = "[]"
+
+        for (const entry of entries) {
+            const notification = root.liveNotification(entry.id)
+            if (notification) notification.dismiss()
         }
     }
 
@@ -190,25 +208,7 @@ Scope {
         target: "notifs"
 
         function getHistory(): string {
-            var out = []
-            for (var i = 0; i < root.history.length; i++) {
-                var h = root.history[i]
-                out.push({
-                    id: h.id,
-                    summary: h.summary,
-                    body: h.body,
-                    app: h.app,
-                    appIcon: h.appIcon || "",
-                    category: h.category || "",
-                    urgency: h.urgency || "normal",
-                    timeout: h.timeout >= 0 ? h.timeout : -1,
-                    desktopEntry: h.desktopEntry || "",
-                    hasImage: h.hasImage || false,
-                    actions: h.actions || [],
-                    ts: h.ts
-                })
-            }
-            return JSON.stringify(out)
+            return session.savedHistory
         }
 
         function getCount(): int {
