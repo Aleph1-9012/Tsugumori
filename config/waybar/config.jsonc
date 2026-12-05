@@ -22,7 +22,7 @@
   ],
 
   "hyprland/workspaces": {
-    "format": "{id:02d}",
+    "format": "{id:0>2}",
     "on-click": "activate"
   },
 
