@@ -84,7 +84,14 @@ Item {
             if (found < 0) actionModel.insert(i, {entry:data})
             else {
                 if (found !== i) actionModel.move(found, i, 1)
-                actionModel.setProperty(i, "entry", data)
+                // Reassigning an equal entry can still emit dataChanged on Qt 6.12.1.
+                const previous = actionModel.get(i).entry
+                const fields = Object.keys(data)
+
+                if (fields.length !== Object.keys(previous).length
+                    || fields.some(field => previous[field] !== data[field])) {
+                    actionModel.setProperty(i, "entry", data)
+                }
             }
         }
         if (actionModel.count > entries.length) actionModel.remove(entries.length, actionModel.count - entries.length)
