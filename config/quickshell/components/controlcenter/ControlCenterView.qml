@@ -32,9 +32,9 @@ Item {
         {key:"center",number:"00",title:"Menu"}
     ]
     readonly property var currentSlot: slots.find(entry => entry.key === displaySlot)
-    implicitHeight: expanded || expansion > 0.01
-        ? Math.max(overviewHeight, branchY + 118 + 24 + subColumn.height, details.y + details.height)
-        : overviewHeight
+    // The parent centers this view. Varying its height with detail content
+    // would move the tabs underneath a stationary pointer.
+    implicitHeight: expanded || expansion > 0.01 ? Math.min(overviewHeight, availableHeight) : overviewHeight
 
     Behavior on expansion { NumberAnimation { duration: view.reducedMotion ? 0 : 380; easing.type: Easing.InOutQuint } }
     Behavior on spread { NumberAnimation { duration: view.reducedMotion ? 0 : 250; easing.type: Easing.InCirc } }
@@ -310,7 +310,8 @@ Item {
         x: view.compact ? view.branchX : view.branchX + view.branchWidth + 36
         y: view.compact ? subColumn.y + subColumn.height + 24 : view.branchY
         width: view.detailWidth
-        height: Math.min(detailColumn.implicitHeight + 82, Math.max(200, view.availableHeight - y))
+        height: Math.min(detailColumn.implicitHeight + 82,
+                         Math.max(0, (view.availableHeight + view.height) / 2 - y))
         number: view.currentSlot.number; title: view.currentSlot.title
         active: true; reducedMotion: view.reducedMotion
         headerHeight: 32; titleRightPadding: 44
@@ -331,7 +332,7 @@ Item {
         }
         Flickable {
             id: detailScroll
-            x: 16; y: 62; width: parent.width - 32; height: parent.height - 82
+            x: 16; y: 62; width: parent.width - 32; height: Math.max(0, parent.height - 82)
             contentWidth: width; contentHeight: detailColumn.implicitHeight
             clip: true; boundsBehavior: Flickable.StopAtBounds
             C.ScrollBar.vertical: C.ScrollBar { policy: C.ScrollBar.AsNeeded }
