@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import Quickshell.Services.Pam
 import Quickshell.Wayland
 import "lockscreen"
@@ -30,12 +31,28 @@ ShellRoot {
     property string currentUser: Quickshell.env("USER") || "user"
 
     property string lockInput: ""
+    // A lock can start after the idle hook has already blanked every output.
+    // The first transition event takes over from this initial monitor snapshot.
+    property bool displayAsleep: Hyprland.monitors.values.length > 0
+        && Hyprland.monitors.values.every(monitor => monitor.lastIpcObject.dpmsStatus === false)
     property string pamResponse: ""
     property bool pamResponseSent: false
     property bool lockError: false
     property bool lockPending: false
     property string powerError: ""
     readonly property bool powerBusy: powerProc.running
+
+    Connections {
+        target: Hyprland
+
+        function onRawEvent(event) {
+            if (event.name !== "custom"
+                    || (event.data !== "tsugumori-display-off" && event.data !== "tsugumori-display-on")) return
+
+            root.lockInput = ""
+            root.displayAsleep = event.data === "tsugumori-display-off"
+        }
+    }
 
     // logind/polkit decides whether the locked user may power off or reboot.
     // Never release the compositor lock to perform a power action.
@@ -164,7 +181,7 @@ ShellRoot {
     Timer { id: errTimer; interval: 800; repeat: false; onTriggered: root.lockError = false }
 
     function doAuth() {
-        if (!sessionLock.secure || !root.secureSignalConfirmed
+        if (root.displayAsleep || !sessionLock.secure || !root.secureSignalConfirmed
                 || root.lockPending || root.powerBusy || root.releaseAuthorized || root.hiding
                 || releaseAuthorizeProc.running || root.lockInput === "") return
         root.submittedLength = root.lockInput.length
@@ -291,6 +308,7 @@ ShellRoot {
                 progress: root.presentationProgress
                 userName: root.currentUser
                 password: root.lockInput
+                displayAsleep: root.displayAsleep
                 // Retain only the submitted character count during authentication
                 // and exit; the PAM response is still cleared by the secure wrapper.
                 glyphLength: root.lockPending || releaseAuthorizeProc.running || root.releaseAuthorized

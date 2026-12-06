@@ -71,6 +71,23 @@ Item {
             view.pending = false; view.error = true;
             compare(findChild(view, "authStatus").text, "AUTHENTICATION FAILED");
         }
+        function test_password_ignores_input_while_displays_sleep() {
+            var input = findChild(view, "passwordInput");
+            view.displayAsleep = true;
+            try {
+                verify(!input.enabled);
+                keyPress(Qt.Key_A);
+                compare(view.password, "");
+                keyClick(Qt.Key_Return);
+                compare(submitted.count, 0);
+            } finally {
+                view.displayAsleep = false;
+                keyRelease(Qt.Key_A);
+            }
+            tryCompare(input, "activeFocus", true);
+            keyClick(Qt.Key_A);
+            compare(view.password, "a");
+        }
         function test_password_is_not_limited_to_glyph_range() {
             view.password = new Array(81).join("x"); wait(800);
             compare(findChild(view, "passwordInput").text.length, 80);

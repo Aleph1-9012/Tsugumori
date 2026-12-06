@@ -13,12 +13,14 @@ FocusScope {
     property string password: ""
     property int glyphLength: password.length
     property bool inputReady: false
+    property bool displayAsleep: false
+    property bool ignoreWakeRepeats: false
     property bool pending: false
     property bool error: false
     property bool hiding: false
     property bool powerBusy: false
     property string powerError: ""
-    readonly property bool controlsReady: inputReady && !pending && !hiding && !powerBusy
+    readonly property bool controlsReady: inputReady && !displayAsleep && !pending && !hiding && !powerBusy
     property date now: new Date()
     signal passwordEdited(string value)
     signal submitted()
@@ -64,6 +66,7 @@ FocusScope {
         glyphAnimation.start();
     }
     onGlyphLengthChanged: animateGlyph()
+    onDisplayAsleepChanged: if (displayAsleep) ignoreWakeRepeats = true
     onControlsReadyChanged: focusPassword()
     Keys.onEscapePressed: event => {
         cleared();
@@ -364,6 +367,12 @@ FocusScope {
                         Accessible.role: Accessible.EditableText
                         onTextEdited: view.passwordEdited(text)
                         onAccepted: if (enabled) view.submitted();
+                        Keys.onPressed: event => {
+                            // A held wake key can keep repeating after focus returns.
+                            if (!view.ignoreWakeRepeats) return;
+                            if (event.isAutoRepeat) event.accepted = true;
+                            else view.ignoreWakeRepeats = false;
+                        }
                         Keys.onEscapePressed: event => {
                             view.cleared();
                             event.accepted = true;
