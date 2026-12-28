@@ -41,6 +41,7 @@ bluez-utils
 
 # ─── Screenshots, brightness, clipboard ────────────────
 brightnessctl
+ddcutil
 grim
 slurp
 hyprshot
