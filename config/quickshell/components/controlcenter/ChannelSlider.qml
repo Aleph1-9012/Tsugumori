@@ -23,7 +23,7 @@ Rectangle {
     }
     Text {
         anchors.right: parent.right; anchors.rightMargin: 13; y: 3; height: 16
-        text: Math.round(slider.value) + "%"
+        text: root.value < 0 ? "—" : Math.round(Math.min(100, root.value)) + "%"
         font.family: "JetBrains Mono"; font.pixelSize: 13; color: "#e8e8e8"
         verticalAlignment: Text.AlignVCenter
     }

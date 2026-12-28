@@ -63,7 +63,7 @@ ShellRoot {
             var sink = audioSinks.find(function(item) { return item.isDefault })
             return [sink ? sink.description : audioDefaultSink || "No output",
                 "VOL " + (audioMuted ? "MUTE" : Math.round(audioVolume * 100) + "%"),
-                "BRT " + (brightnessAvailable ? Math.round(brightnessLevel * 100) + "%" : "—")]
+                "BRT " + (brightnessAvailable ? brightnessPercent + "%" : "—")]
         }
         if (key === "right") return [notifications.length + " notifications", "HISTORY", "DND " + (dndEnabled ? "ON" : "OFF")]
         if (key === "left") return [qshareUrl ? "Transfer active" : "Send / receive", qshareUrl ? "ACTIVE" : "READY", qshareTunnel ? "INTERNET" : "LOCAL"]
@@ -233,7 +233,7 @@ ShellRoot {
         }
         if (key === "bottom.brightness") {
             if (!brightnessAvailable) return "Unavailable"
-            return Math.round(brightnessLevel * 100) + "%"
+            return brightnessPercent + "%"
         }
         if (key === "bottom.gpu") {
             if (gpuBusy) return "Reading / saving GPU settings…"
@@ -452,128 +452,98 @@ ShellRoot {
     Timer { id: volumeWriteTimer; interval: 60; onTriggered: root.flushVolume() }
 
     // ── System data: Display brightness ──
-    property real   brightnessLevel: 1.0
-    property bool   brightnessAvailable: false
-    property string brightnessLoadingMonitor: ""
-    property int    brightnessRequestedPercent: 100
-    property int    brightnessPendingPercent: -1
-    property string brightnessPendingMonitor: ""
-    property var    brightnessByMonitor: ({})
-
-    function monitorBrightness(name) {
-        var value = brightnessByMonitor[name]
-        return value === undefined ? 1.0 : Math.max(0.01, Math.min(1.0, value))
-    }
-
-    function rememberMonitorBrightness(name, value) {
-        if (name === "") return
-        var next = {}
-        for (var key in brightnessByMonitor)
-            next[key] = brightnessByMonitor[key]
-        next[name] = Math.max(0.01, Math.min(1.0, value))
-        brightnessByMonitor = next
-    }
-
-    function brightnessStatePath(name) {
-        return runtimeDir + "/brightness-" + name
-    }
+    property int brightnessPercent: -1
+    property int pendingBrightness: -1
+    readonly property bool brightnessAvailable: brightnessPercent >= 0
+    readonly property real brightnessLevel: brightnessPercent / 100
 
     function loadBrightness() {
-        if (setBrightnessProc.running || brightnessPendingPercent >= 0
-                || loadBrightnessProc.running)
+        if (!open || !activeMonitor || brightnessProc.running || pendingBrightness >= 0)
             return
 
-        var monitor = activeMonitor
-        if (monitor === "") return
-
-        brightnessLoadingMonitor = monitor
-        loadBrightnessProc.command = ["sh", "-c",
-            "if [ -r \"$1\" ]; then cat -- \"$1\"; else printf '100\\n'; fi",
-            "brightness-state", brightnessStatePath(monitor)]
-        loadBrightnessProc.running = true
+        runBrightness(-1)
     }
 
-    Process {
-        id: loadBrightnessProc
-        command: []
-        running: false
-        stdout: StdioCollector {
-            onStreamFinished: {
-                // Do not let a load overwrite a drag that is being applied.
-                if (root.brightnessPendingPercent >= 0 || setBrightnessProc.running)
-                    return
-                root.brightnessAvailable = false
+    function setBrightnessPercent(value, monitor) {
+        if (!brightnessAvailable || monitor !== activeMonitor)
+            return
 
-                var percent = parseInt(this.text.trim())
-                if (isNaN(percent)) return
-                percent = Math.max(1, Math.min(100, percent))
-                root.brightnessLevel = percent / 100
-                root.brightnessRequestedPercent = percent
-                root.rememberMonitorBrightness(root.brightnessLoadingMonitor,
-                    root.brightnessLevel)
-                root.brightnessAvailable = true
-            }
+        const percent = Math.max(1, Math.min(100, Math.round(value)))
+
+        if (percent === brightnessPercent)
+            return
+
+        brightnessPercent = percent
+        pendingBrightness = percent
+
+        if (!brightnessWriteTimer.running)
+            brightnessWriteTimer.start()
+    }
+
+    function runBrightness(percent) {
+        const args = ["python3", brightnessScriptPath, activeMonitor]
+
+        if (percent >= 0)
+            args.push(String(percent))
+
+        brightnessProc.monitor = activeMonitor
+        brightnessProc.command = args
+        brightnessProc.running = true
+    }
+
+    // Keep one hardware request in flight and only the newest drag position.
+    Timer {
+        id: brightnessWriteTimer
+        interval: 60
+        onTriggered: {
+            if (brightnessProc.running)
+                return
+
+            root.runBrightness(root.pendingBrightness)
+            root.pendingBrightness = -1
         }
     }
 
     Process {
-        id: setBrightnessProc
-        property int appliedPercent: -1
-        property string appliedMonitor: ""
-        command: []
-        running: false
-        stderr: StdioCollector { id: brightnessSetError }
+        id: brightnessProc
+        property string monitor: ""
+        stdout: StdioCollector { id: brightnessOutput }
+        stderr: StdioCollector {}
         onExited: exitCode => {
-            if (exitCode !== 0) {
-                root.brightnessAvailable = false
-                console.warn("Brightness write failed:", brightnessSetError.text.trim())
-            }
-            if (root.brightnessPendingPercent >= 0
-                    && (root.brightnessPendingPercent !== appliedPercent
-                        || root.brightnessPendingMonitor !== appliedMonitor)) {
-                root.startBrightnessWrite()
+            if (monitor !== root.activeMonitor) {
+                root.loadBrightness()
                 return
             }
-            root.brightnessPendingPercent = -1
-            root.brightnessPendingMonitor = ""
-            if (exitCode === 0)
-                root.brightnessAvailable = true
+
+            if (root.pendingBrightness >= 0) {
+                if (!brightnessWriteTimer.running)
+                    brightnessWriteTimer.start()
+                return
+            }
+
+            const result = brightnessOutput.text.trim()
+            root.brightnessPercent = exitCode === 0 && /^(100|[1-9]?[0-9])$/.test(result)
+                ? Number(result) : -1
         }
     }
 
-    function setBrightnessPercent(value, monitorName) {
-        if (!brightnessAvailable) return
-        var monitor = monitorName || activeMonitor
-        if (monitor === "") return
-        var percent = Math.max(1, Math.min(100, Math.round(value)))
-        brightnessRequestedPercent = percent
-        brightnessLevel = percent / 100
-        rememberMonitorBrightness(monitor, brightnessLevel)
-        brightnessPendingPercent = percent
-        brightnessPendingMonitor = monitor
-        if (!setBrightnessProc.running)
-            startBrightnessWrite()
+    // Follow hardware keys only while the panel is visible. A burst of key
+    // repeats or backlight writes needs just one final read.
+    Process {
+        running: root.open && /^(eDP|LVDS|DSI)-/.test(root.activeMonitor)
+        command: ["udevadm", "monitor", "--kernel", "--subsystem-match=backlight"]
+        stdout: SplitParser {
+            onRead: line => {
+                if (line.startsWith("KERNEL["))
+                    brightnessRefreshTimer.restart()
+            }
+        }
     }
 
-    function startBrightnessWrite() {
-        if (setBrightnessProc.running || brightnessPendingPercent < 0) return
-        var monitor = brightnessPendingMonitor
-        if (!/^[A-Za-z0-9_.:-]+$/.test(monitor)) {
-            brightnessPendingPercent = -1
-            brightnessPendingMonitor = ""
-            brightnessAvailable = false
-            return
-        }
-
-        setBrightnessProc.appliedPercent = brightnessPendingPercent
-        setBrightnessProc.appliedMonitor = monitor
-        brightnessPendingPercent = -1
-        brightnessPendingMonitor = ""
-
-        setBrightnessProc.command = ["sh", "-c", "printf '%s\\n' \"$1\" > \"$2\"",
-            "brightness-state", String(setBrightnessProc.appliedPercent),
-            brightnessStatePath(monitor)]
-        setBrightnessProc.running = true
+    Timer {
+        id: brightnessRefreshTimer
+        interval: 120
+        onTriggered: root.loadBrightness()
     }
 
     // ── Notifications from the in-process daemon (shell.qml wires it in) ──
@@ -612,6 +582,7 @@ ShellRoot {
     property bool   qshareCancelled: false
     property string qshareRunId:     "idle"
     readonly property string qshareScriptPath: xdgConfigHome + "/quickshell/scripts/qshare.py"
+    readonly property string brightnessScriptPath: xdgConfigHome + "/quickshell/scripts/brightness_ctl.py"
     readonly property string cursorMonitorScriptPath: xdgConfigHome + "/quickshell/scripts/cursor_monitor.py"
     readonly property string networkScriptPath: xdgConfigHome + "/quickshell/scripts/network_ctl.py"
     readonly property string filePickerScriptPath: xdgConfigHome + "/quickshell/scripts/launch_file_picker.py"
@@ -790,12 +761,10 @@ ShellRoot {
     onSlotChanged: {
         cancelWifiPrompt()
         if (slot === "top") wifiService.refresh()
-        if (slot === "bottom") {
-            root.loadBrightness()
-        }
     }
     onSubChanged: {
         cancelWifiPrompt()
+        if (sub === "brightness") loadBrightness()
         if (sub && slot !== "center") {
             var next = Object.assign({}, lastSubs)
             next[slot] = sub
@@ -805,7 +774,7 @@ ShellRoot {
     onLevelChanged: { if (level !== 3) cancelWifiPrompt() }
     onOpenChanged: {
         if (!open) cancelWifiPrompt()
-        else { loadBrightness(); keyboardNavigation = false; gpuRequest("status") }
+        else { keyboardNavigation = false; gpuRequest("status") }
     }
 
     // Cancel the Wi-Fi prompt cleanly (close TextInput and reset key-handler focus).
@@ -1086,8 +1055,8 @@ ShellRoot {
             }
             if (slot === "bottom" && sub === "brightness"
                     && (dir === "left" || dir === "right")) {
-                var brightnessStep = dir === "right" ? 5 : -5
-                root.setBrightnessPercent(brightnessRequestedPercent + brightnessStep)
+                const brightnessStep = dir === "right" ? 5 : -5
+                root.setBrightnessPercent(brightnessPercent + brightnessStep, activeMonitor)
                 return
             }
             var subs = subList(slot)
@@ -1131,9 +1100,11 @@ ShellRoot {
     }
 
     onActiveMonitorChanged: {
-        root.brightnessAvailable = false
-        if (root.open)
-            root.loadBrightness()
+        brightnessWriteTimer.stop()
+        brightnessRefreshTimer.stop()
+        pendingBrightness = -1
+        brightnessPercent = -1
+        loadBrightness()
     }
     Process {
         id: getMonitorProc
@@ -1141,8 +1112,12 @@ ShellRoot {
         command: ["python3", root.cursorMonitorScriptPath]
         stdout: StdioCollector {
             onStreamFinished: {
-                var n = this.text.trim()
-                if (n !== "") root.requestedMonitor = n
+                const name = this.text.trim()
+
+                if (name !== "")
+                    root.requestedMonitor = name
+
+                root.loadBrightness()
             }
         }
     }
@@ -1150,36 +1125,6 @@ ShellRoot {
     // ═══════════════════════════════════
     //   PANEL
     // ═══════════════════════════════════
-
-    // The available hardware brightness interfaces do not visibly affect both
-    // panels, so each screen gets the same input-transparent dimming surface.
-    Variants {
-        model: Quickshell.screens
-        PanelWindow {
-            required property var modelData
-            screen: modelData
-            anchors.top: true
-            anchors.bottom: true
-            anchors.left: true
-            anchors.right: true
-            exclusionMode: ExclusionMode.Ignore
-            color: "transparent"
-            visible: root.monitorBrightness(modelData.name) < 0.999
-            implicitWidth: modelData.width
-            implicitHeight: modelData.height
-            WlrLayershell.layer: WlrLayer.Top
-            WlrLayershell.namespace: "tsugumori-brightness-dimmer"
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-            mask: Region { width: 0; height: 0 }
-
-            Rectangle {
-                anchors.fill: parent
-                color: "#000000"
-                opacity: 1.0 - root.monitorBrightness(modelData.name)
-            }
-        }
-    }
 
     Variants {
         model: Quickshell.screens

@@ -63,8 +63,8 @@ The Spotify shortcut requires Spotify to be installed separately.
 | `ALT + SHIFT + S` | Select a screenshot region using Hyprshot |
 | `Print` | Select a region using grim and slurp; save a timestamped PNG in `~/Screenshots` |
 
-Hardware brightness keys use `brightnessctl`. The Control Center's
-per-monitor brightness uses software dimming instead.
+The brightness keys and the Control Center adjust the same laptop backlight.
+The slider follows key presses while the Control Center is open.
 
 ## Control Center
 
@@ -85,8 +85,13 @@ From the center, press a direction to open that side. Inside a panel, use the
 same keys to move through its controls.
 
 Choose Brightness to adjust the monitor where the Control Center opened. Drag
-or scroll over the slider, or use the left and right keys. Each monitor keeps
-its own level for the current login session.
+or scroll over the slider, or use the left and right keys. The slider reads
+the current hardware level each time you open the Control Center.
+
+External monitors need DDC/CI enabled in the monitor's own menu. If Brightness
+shows **Unavailable**, run `ddcutil detect` to check whether your user can
+access that monitor. The slider stays disabled if it can't identify or
+control the display.
 
 Selecting a notification history entry once expands it. Selecting it again
 runs the app's default action if it has one and removes the entry; the ×

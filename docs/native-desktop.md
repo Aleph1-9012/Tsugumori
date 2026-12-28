@@ -49,9 +49,21 @@ The B2 Control Center uses separate components, summary cards, remembered
 submenus, and queued slider writes. Bluetooth status and audio controls use native
 Quickshell services instead of polling commands. Detail-list refreshes are batched
 and run only for the relevant view on the active monitor.
-Wi-Fi discovery still polls while the Control Center is open. Per-monitor
-brightness is software dimming. It does not change a panel's backlight or save
-backlight power. Runtime state remains outside the repository.
+Wi-Fi discovery still polls while the Control Center is open.
+
+`scripts/brightness_ctl.py` matches the active DRM connector to a panel
+backlight or an external monitor. It uses `brightnessctl` for the panel and
+`ddcutil` for the monitor's DDC/CI brightness control (VCP 0x10). It reads
+the hardware level directly, so there's no dimming layer or saved slider file.
+
+On the ASUS TUF Gaming A16 FA608PP, the firmware can accept brightness
+changes while the NVIDIA GPU drives the panel at a different level. When
+only the WMI backlight is available in that mode, the slider and brightness
+keys set both controls together. The first use builds `nvidia_backlight.c`
+in the user cache with `cc` and the running driver's matching headers from
+`nvidia-open-dkms`. A driver or source change triggers a fresh build.
+The helper uses the normal backlight interface when the integrated GPU
+drives the display or a native panel backlight is available.
 
 Volume and mute are available in the Control Center and through the volume
 keys. There is no separate left-edge volume popup or hover area.
