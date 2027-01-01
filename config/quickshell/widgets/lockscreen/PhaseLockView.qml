@@ -20,7 +20,8 @@ FocusScope {
     property bool hiding: false
     property bool powerBusy: false
     property string powerError: ""
-    readonly property bool controlsReady: inputReady && !displayAsleep && !pending && !hiding && !powerBusy
+    readonly property bool canType: inputReady && !displayAsleep && (!pending || error) && !hiding && !powerBusy
+    readonly property bool controlsReady: canType && !pending
     property date now: new Date()
     signal passwordEdited(string value)
     signal submitted()
@@ -50,7 +51,7 @@ FocusScope {
     focus: true
 
     function focusPassword() {
-        if (controlsReady) passwordInput.forceActiveFocus();
+        if (canType) passwordInput.forceActiveFocus();
     }
     function useCpuFallback(description) {
         if (shaderFailed) return;
@@ -67,7 +68,7 @@ FocusScope {
     }
     onGlyphLengthChanged: animateGlyph()
     onDisplayAsleepChanged: if (displayAsleep) ignoreWakeRepeats = true
-    onControlsReadyChanged: focusPassword()
+    onCanTypeChanged: focusPassword()
     Keys.onEscapePressed: event => {
         cleared();
         event.accepted = true;
@@ -359,19 +360,23 @@ FocusScope {
                         font { family: view.mono; pixelSize: 16; letterSpacing: 2 }
                         renderType: Text.CurveRendering
                         inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                        enabled: view.controlsReady
+                        enabled: view.canType
                         activeFocusOnTab: true
                         focus: true
                         cursorDelegate: Rectangle { width: 2; color: view.red; visible: passwordInput.activeFocus }
                         Accessible.name: "Password"
                         Accessible.role: Accessible.EditableText
                         onTextEdited: view.passwordEdited(text)
-                        onAccepted: if (enabled) view.submitted();
+                        onAccepted: if (view.controlsReady) view.submitted();
                         Keys.onPressed: event => {
-                            // A held wake key can keep repeating after focus returns.
-                            if (!view.ignoreWakeRepeats) return;
-                            if (event.isAutoRepeat) event.accepted = true;
-                            else view.ignoreWakeRepeats = false;
+                            // A held Enter must not submit a correction when PAM finishes.
+                            if (event.isAutoRepeat) {
+                                if (view.ignoreWakeRepeats || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                    event.accepted = true;
+                                return;
+                            }
+
+                            view.ignoreWakeRepeats = false;
                         }
                         Keys.onEscapePressed: event => {
                             view.cleared();
@@ -407,6 +412,7 @@ FocusScope {
                     width: parent.width
                     height: Math.max(15, implicitHeight)
                     text: view.powerBusy ? "POWER REQUEST PENDING…" : view.powerError !== "" ? view.powerError
+                        : view.error && view.pending ? "AUTHENTICATION FAILED · RETYPE NOW"
                         : view.error ? "AUTHENTICATION FAILED" : view.pending ? "AUTHENTICATING…"
                         : view.hiding ? "SESSION RELEASE" : "SESSION LOCKED"
                     wrapMode: Text.Wrap

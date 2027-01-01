@@ -63,13 +63,31 @@ Item {
             keyClick(Qt.Key_Return); compare(submitted.count, 1);
             keyClick(Qt.Key_Escape); compare(view.password, "");
         }
-        function test_pending_disables_submit() {
+        function test_pending_allows_correction_only_after_failure() {
+            const input = findChild(view, "passwordInput");
+            const status = findChild(view, "authStatus");
+
             view.pending = true;
-            verify(!findChild(view, "passwordInput").enabled);
+            verify(!input.enabled);
             verify(!findChild(view, "unlockButton").enabled);
-            compare(findChild(view, "authStatus").text, "AUTHENTICATING…");
-            view.pending = false; view.error = true;
-            compare(findChild(view, "authStatus").text, "AUTHENTICATION FAILED");
+            compare(status.text, "AUTHENTICATING…");
+
+            view.error = true;
+            tryCompare(input, "activeFocus", true);
+            compare(status.text, "AUTHENTICATION FAILED · RETYPE NOW");
+            verify(!findChild(view, "unlockButton").enabled);
+            verify(!findChild(view, "shutdownButton").enabled);
+            verify(!findChild(view, "restartButton").enabled);
+            keyClick(Qt.Key_A);
+            keyClick(Qt.Key_Return);
+            compare(view.password, "a");
+            compare(submitted.count, 0);
+
+            view.pending = false;
+            compare(status.text, "AUTHENTICATION FAILED");
+            compare(submitted.count, 0);
+            keyClick(Qt.Key_Return);
+            compare(submitted.count, 1);
         }
         function test_password_ignores_input_while_displays_sleep() {
             var input = findChild(view, "passwordInput");

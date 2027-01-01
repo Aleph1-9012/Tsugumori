@@ -134,6 +134,48 @@ ShellRoot {
         releaseRequestProc.running = true
     }
 
+    // pam_faillock can record a rejection before PAM finishes its retry delay.
+    // The hint only enables editing. Only PamContext can finish the attempt.
+    Timer {
+        id: feedbackTimer
+        property double submittedAt: 0
+        interval: 250
+        onTriggered: {
+            if (!root.lockPending || !root.pamResponseSent || feedback.running)
+                return
+
+            feedback.submittedAt = submittedAt
+            feedback.command = ["python3", "-I", root.xdgConfigHome + "/quickshell/scripts/lock_feedback.py",
+                                String(submittedAt)]
+            feedback.running = true
+        }
+    }
+
+    Process {
+        id: feedback
+        property double submittedAt: 0
+        stdout: StdioCollector { id: hint }
+        stderr: StdioCollector {}
+        onExited: exitCode => {
+            if (exitCode === 0 && hint.text.trim() === "failed" && root.lockPending
+                    && root.pamResponseSent && submittedAt === feedbackTimer.submittedAt)
+                root.lockError = true
+        }
+    }
+
+    function clearAttempt() {
+        feedbackTimer.stop()
+        root.pamResponse = ""
+        root.pamResponseSent = false
+        root.lockPending = false
+    }
+
+    function showFailure() {
+        root.lockInput = ""
+        root.lockError = true
+        errTimer.restart()
+    }
+
     PamContext {
         id: auth
         config: "hyprlock"
@@ -148,32 +190,34 @@ ShellRoot {
             // Never answer an unexpected visible or additional challenge with an
             // empty string: abort it and leave the compositor lock in place.
             if (!responseVisible && !root.pamResponseSent) {
-                var response = root.pamResponse
+                const response = root.pamResponse
+
                 root.pamResponse = ""
                 root.pamResponseSent = true
+                feedbackTimer.submittedAt = Date.now()
+                feedbackTimer.restart()
                 respond(response)
             } else {
                 root.pamResponse = ""
                 console.error("Tsugumori lock: unsupported additional PAM challenge")
                 abort()
-                root.pamResponseSent = false
-                root.lockPending = false
-                root.lockError = true
-                errTimer.restart()
+                root.clearAttempt()
+                root.showFailure()
             }
         }
 
         onCompleted: result => {
-            root.lockPending = false
-            root.pamResponse = ""
-            root.pamResponseSent = false
+            root.clearAttempt()
+
             if (result === PamResult.Success) {
+                root.lockInput = ""
                 root.lockError = false
                 root.doHide()
+            } else if (result === PamResult.Failed && root.lockError && root.lockInput !== "") {
+                // Keep a correction typed during the delay. Never submit it automatically.
+                root.lockError = false
             } else {
-                root.lockInput = ""
-                root.lockError = true
-                errTimer.restart()
+                root.showFailure()
             }
         }
     }
@@ -184,18 +228,18 @@ ShellRoot {
         if (root.displayAsleep || !sessionLock.secure || !root.secureSignalConfirmed
                 || root.lockPending || root.powerBusy || root.releaseAuthorized || root.hiding
                 || releaseAuthorizeProc.running || root.lockInput === "") return
+
+        errTimer.stop()
         root.submittedLength = root.lockInput.length
         root.pamResponse = root.lockInput
         root.pamResponseSent = false
         root.lockInput = ""
-        root.lockPending = true
         root.lockError = false
+        root.lockPending = true
+
         if (!auth.start()) {
-            root.pamResponse = ""
-            root.pamResponseSent = false
-            root.lockPending = false
-            root.lockError = true
-            errTimer.restart()
+            root.clearAttempt()
+            root.showFailure()
         }
     }
 
@@ -309,9 +353,8 @@ ShellRoot {
                 userName: root.currentUser
                 password: root.lockInput
                 displayAsleep: root.displayAsleep
-                // Retain only the submitted character count during authentication
-                // and exit; the PAM response is still cleared by the secure wrapper.
-                glyphLength: root.lockPending || releaseAuthorizeProc.running || root.releaseAuthorized
+                // Follow the new input as soon as retyping is possible.
+                glyphLength: (root.lockPending && !root.lockError) || releaseAuthorizeProc.running || root.releaseAuthorized
                     ? root.submittedLength : root.lockInput.length
                 inputReady: sessionLock.secure && root.secureSignalConfirmed
                     && root.presentationProgress >= .96
@@ -322,9 +365,15 @@ ShellRoot {
                 powerError: root.powerError
                 hiding: root.hiding
                 now: root.clockDate
-                onPasswordEdited: value => { root.lockInput = value; root.lockError = false; root.powerError = "" }
+                onPasswordEdited: value => {
+                    root.lockInput = value
+                    root.powerError = ""
+
+                    if (!root.lockPending)
+                        root.lockError = false
+                }
                 onSubmitted: root.doAuth()
-                onCleared: { root.lockInput = ""; root.lockError = false; root.powerError = "" }
+                onCleared: passwordEdited("")
                 onPowerRequested: action => root.requestPower(action)
             }
         }

@@ -3,13 +3,16 @@ from __future__ import annotations
 import fcntl
 import os
 from pathlib import Path
+import pwd
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).parents[3]
@@ -17,6 +20,30 @@ LAUNCHER = REPO_ROOT / "config/quickshell/lock.sh"
 HANDSHAKE_HELPER = REPO_ROOT / "config/quickshell/lock-handshake.sh"
 LOCK_QML = REPO_ROOT / "config/quickshell/widgets/lockscreen.qml"
 HYPRLAND_LUA = REPO_ROOT / "config/hypr/hyprland.lua"
+sys.path.insert(0, str(REPO_ROOT / "config/quickshell/scripts"))
+import lock_feedback  # noqa: E402
+
+
+class LockFeedbackTests(unittest.TestCase):
+    def test_only_a_new_valid_lock_service_failure_enables_early_feedback(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        record = directory / pwd.getpwuid(os.getuid()).pw_name
+        start = int(time.time()) - 2
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start))
+        with mock.patch.object(subprocess, "check_output") as reader:
+            self.assertFalse(lock_feedback.recent_failure(start * 1000, directory))
+            record.touch()
+            self.assertFalse(lock_feedback.recent_failure(start * 1000, directory))
+            reader.assert_not_called()
+
+            record.write_bytes(b"fixture")
+            reader.return_value = (f"{stamp} SVC sudo V\n{stamp} SVC hyprlock I\n"
+                                   f"{stamp} TTY hyprlock V\n2000-01-01 00:00:00 SVC hyprlock V\n")
+            self.assertFalse(lock_feedback.recent_failure(start * 1000, directory))
+            reader.return_value += f"{stamp} SVC   hyprlock    V\n"
+            self.assertTrue(lock_feedback.recent_failure(start * 1000, directory))
+            os.utime(record, (start, start))
+            self.assertFalse(lock_feedback.recent_failure(start * 1000 + 1, directory))
 
 
 class LockHandshakeHelperTests(unittest.TestCase):
