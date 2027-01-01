@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read or set the physical brightness of one connected DRM output."""
+"""Control one display's backlight, DDC brightness or Wayland gamma ramp."""
 
 import fcntl
 import hashlib
@@ -14,6 +14,11 @@ import tempfile
 DRM = Path("/sys/class/drm")
 BACKLIGHT = Path("/sys/class/backlight")
 INTERNAL = ("eDP-", "LVDS-", "DSI-")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tsugumori/brightness"
+
+
+class DisplayChanged(ValueError):
+    """A stale request must be discarded, even when GPU fallback is available."""
 
 
 def run(*args: str) -> str:
@@ -27,6 +32,62 @@ def connected_outputs() -> list[Path]:
 
 def internal_panels(connected: list[Path]) -> list[Path]:
     return [p for p in connected if p.name.split("-", 1)[1].startswith(INTERNAL)]
+
+
+def output_for(monitor: str, connected: list[Path]) -> Path:
+    matches = [p for p in connected if p.name.split("-", 1)[1] == monitor]
+    if len(matches) != 1:
+        raise DisplayChanged("No unique connected output")
+    return matches[0]
+
+
+def gpu_preference(connector: Path) -> Path | None:
+    # Store the choice locally by display identity, never by a transient bus number.
+    edid = connector / "edid"
+    if not edid.is_file():
+        return None
+    block = edid.read_bytes()[:128]
+    if len(block) != 128:
+        return None
+    return STATE / (hashlib.sha256(block).hexdigest() + ".gpu")
+
+
+def use_gpu(monitor: str, enabled: bool) -> None:
+    connector = output_for(monitor, connected_outputs())
+    path = gpu_preference(connector)
+    if monitor.startswith(INTERNAL) or path is None:
+        raise ValueError("Expected an external display with a readable EDID")
+    if enabled:
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def build_helper(filename: str, name: str, *flags: str, cwd: Path | None = None) -> Path:
+    source = Path(__file__).with_name(filename).resolve()
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache").resolve() / "tsugumori"
+    key = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+    helper = cache / f"{name}-{key}"
+    if helper.is_file():
+        return helper
+
+    # Multiple displays can request the same helper on first use.
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as build:
+        binary = Path(build) / name
+        subprocess.run(["cc", "-O2", str(source), *flags, "-o", str(binary)],
+                       cwd=cwd, check=True, timeout=15)
+        binary.replace(helper)
+    return helper
+
+
+def gamma_client(monitor: str) -> None:
+    output_for(monitor, connected_outputs())
+    if monitor.startswith(INTERNAL):
+        raise ValueError("Expected an external display")
+    helper = build_helper("output_gamma.c", "output-gamma", "-lwayland-client", "-lm")
+    os.execl(helper, str(helper), monitor)
 
 
 def panel_device(connector: Path, panels: int) -> Path:
@@ -73,24 +134,11 @@ def nvidia_helper(connector: Path, device: Path) -> Path | None:
     # NVKMS is versioned with the loaded driver. Never reuse a binary built
     # against another version or rely on hard-coded ioctl struct layouts.
     version = Path("/sys/module/nvidia/version").read_text().strip()
-    source = Path(__file__).with_name("nvidia_backlight.c")
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "tsugumori"
-    key = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
-    helper = cache / f"nvidia-backlight-{version}-{key}"
-    if not helper.is_file():
-        headers = Path(f"/usr/src/nvidia-{version}/src")
-        if not (headers / "nvidia-modeset/interface/nvkms-api.h").is_file():
-            raise ValueError("Missing NVIDIA driver sources for " + version)
-        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache) as build:
-            binary = Path(build) / "panel"
-            subprocess.run([
-                "cc", "-DNV_LINUX", "-O2", "-I", "common/inc", "-I", "common/sdk/nvidia/inc",
-                "-I", "common/unix/common/inc", "-I", "nvidia-modeset/interface",
-                str(source.resolve()), "-o", str(binary),
-            ], cwd=headers, check=True, timeout=10)
-            binary.replace(helper)
-    return helper
+    return build_helper(
+        "nvidia_backlight.c", f"nvidia-backlight-{version}", "-DNV_LINUX",
+        "-I", "common/inc", "-I", "common/sdk/nvidia/inc", "-I", "common/unix/common/inc",
+        "-I", "nvidia-modeset/interface", cwd=Path(f"/usr/src/nvidia-{version}/src"),
+    )
 
 
 def panel_brightness(connector: Path, panels: int, percent: int | None = None, step: int = 0) -> int:
@@ -156,20 +204,7 @@ def ddc_target(connector: Path, connected: list[Path]) -> tuple[str, str]:
     return "--edid", edid.hex()
 
 
-def brightness(monitor: str, percent: int | None = None) -> int:
-    if percent is not None and not 1 <= percent <= 100:
-        raise ValueError("Brightness must be between 1 and 100")
-
-    connected = connected_outputs()
-    matches = [p for p in connected if p.name.split("-", 1)[1] == monitor]
-    if len(matches) != 1:
-        raise ValueError("No unique connected output")
-
-    connector = matches[0]
-    if monitor.startswith(INTERNAL):
-        return panel_brightness(connector, len(internal_panels(connected)), percent)
-
-    target = ddc_target(connector, connected)
+def read_ddc(target: tuple[str, str]) -> tuple[int, int]:
     result = run("ddcutil", *target, "--terse", "getvcp", "10")
     match = re.fullmatch(r"VCP\s+10\s+C\s+(\d+)\s+(\d+)", result.strip())
     if not match:
@@ -177,10 +212,49 @@ def brightness(monitor: str, percent: int | None = None) -> int:
     current, maximum = map(int, match.groups())
     if not 0 <= current <= maximum or maximum < 1:
         raise ValueError("Invalid monitor brightness range")
-    if percent is not None:
-        current = max(1, round(maximum * percent / 100))
-        # setvcp verifies the write by default.
-        run("ddcutil", *target, "setvcp", "10", str(current))
+    return current, maximum
+
+
+def brightness(monitor: str, percent: int | None = None) -> int:
+    if percent is not None and not 1 <= percent <= 100:
+        raise ValueError("Brightness must be between 1 and 100")
+
+    connected = connected_outputs()
+    connector = output_for(monitor, connected)
+    if monitor.startswith(INTERNAL):
+        return panel_brightness(connector, len(internal_panels(connected)), percent)
+
+    preference = gpu_preference(connector)
+    if preference and preference.is_file():
+        raise ValueError("GPU brightness selected for this display")
+    target = ddc_target(connector, connected)
+
+    def confirm_target() -> None:
+        # A slow DDC query can outlive a hotplug or a dock changing buses.
+        try:
+            outputs = connected_outputs()
+            active = output_for(monitor, outputs)
+            if (active == connector and gpu_preference(active) == preference
+                    and ddc_target(active, outputs) == target):
+                return
+        except (ValueError, OSError) as error:
+            raise DisplayChanged("Cannot confirm the original display") from error
+        raise DisplayChanged("Display changed during brightness request")
+
+    try:
+        current, maximum = read_ddc(target)
+        if percent is not None:
+            requested = max(1, round(maximum * percent / 100))
+            if requested != current:
+                confirm_target()
+                run("ddcutil", *target, "setvcp", "10", str(requested))
+                current = requested
+    except DisplayChanged:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Only allow GPU fallback if the original display is still there.
+        confirm_target()
+        raise
     return round(100 * current / maximum)
 
 
@@ -188,9 +262,17 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 2 and sys.argv[1] in ("--up", "--down"):
             step_panel(sys.argv[1] == "--up")
+        elif len(sys.argv) == 3 and sys.argv[1] == "--gamma":
+            gamma_client(sys.argv[2])
+        elif len(sys.argv) == 3 and sys.argv[1] in ("--prefer-gpu", "--auto"):
+            use_gpu(sys.argv[2], sys.argv[1] == "--prefer-gpu")
         elif len(sys.argv) in (2, 3):
             print(brightness(sys.argv[1], int(sys.argv[2]) if len(sys.argv) == 3 else None))
         else:
-            sys.exit("Usage: brightness_ctl.py MONITOR [PERCENT] | --up | --down")
+            sys.exit("Usage: brightness_ctl.py MONITOR [PERCENT] | --up | --down | "
+                     "(--prefer-gpu|--auto|--gamma) MONITOR")
+    except DisplayChanged as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

@@ -42,6 +42,9 @@ bluez-utils
 # ─── Screenshots, brightness, clipboard ────────────────
 brightnessctl
 ddcutil
+# Build the per-output Wayland brightness helper on first use.
+gcc
+wayland
 grim
 slurp
 hyprshot

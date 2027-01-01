@@ -54,7 +54,17 @@ Wi-Fi discovery still polls while the Control Center is open.
 `scripts/brightness_ctl.py` matches the active DRM connector to a panel
 backlight or an external monitor. It uses `brightnessctl` for the panel and
 `ddcutil` for the monitor's DDC/CI brightness control (VCP 0x10). It reads
-the hardware level directly, so there's no dimming layer or saved slider file.
+the hardware level directly. Each connected display has an independent
+request queue in `services/BrightnessOutput.qml`.
+
+When DDC/CI is unavailable, `scripts/output_gamma.c` uses Wayland's
+`zwlr_gamma_control_v1` for that external output. It runs only while
+dimmed and releases its color table when the slider reaches 100%. Other
+clients using the same output's gamma table can prevent GPU control.
+The helper builds in the user cache. An explicit GPU preference lives in
+the user's state directory under `tsugumori/brightness`, keyed by the
+display's EDID. Monitors with identical EDIDs share this preference but
+retain separate live levels. See [controls](controls.md) for setup.
 
 On the ASUS TUF Gaming A16 FA608PP, the firmware can accept brightness
 changes while the NVIDIA GPU drives the panel at a different level. When

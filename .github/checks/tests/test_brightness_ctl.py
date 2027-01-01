@@ -21,7 +21,7 @@ class BrightnessTests(unittest.TestCase):
         self.level.write_text("120\n")
         self.connect("card2-eDP-2")
         self.enterContext(mock.patch.multiple(brightness_ctl, DRM=self.drm,
-                                               BACKLIGHT=self.panel.parent))
+                                               BACKLIGHT=self.panel.parent, STATE=root / "state"))
         self.enterContext(mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"))
         self.run = self.enterContext(mock.patch.object(brightness_ctl, "run"))
 
@@ -133,6 +133,69 @@ class BrightnessTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 brightness_ctl.brightness(name, 65)
         self.run.assert_not_called()
+
+    def test_identical_monitors_use_distinct_buses_and_skip_unchanged_values(self) -> None:
+        for connector, bus in (("card0-HDMI-A-1", "i2c-12"), ("card1-DP-3", "i2c-4")):
+            display = self.connect(connector)
+            (display / "edid").write_bytes(bytes(range(128)))
+            (self.drm.parent / bus).mkdir()
+            (display / "ddc").symlink_to(self.drm.parent / bus)
+
+        self.run.return_value = "VCP 10 C 19 50"
+        self.assertEqual(brightness_ctl.brightness("HDMI-A-1", 38), 38)
+        self.assertEqual(brightness_ctl.brightness("DP-3", 70), 70)
+        self.assertEqual(self.run.call_args_list, [
+            mock.call("ddcutil", "--bus", "12", "--terse", "getvcp", "10"),
+            mock.call("ddcutil", "--bus", "4", "--terse", "getvcp", "10"),
+            mock.call("ddcutil", "--bus", "4", "setvcp", "10", "35"),
+        ])
+
+    def test_dock_reassigning_the_bus_during_a_read_cancels_the_write(self) -> None:
+        display = self.connect("card4-DP-2")
+        link = display / "ddc"
+        link.symlink_to(self.drm.parent / "i2c-4")
+
+        def reassign(*args: str) -> str:
+            link.unlink()
+            link.symlink_to(self.drm.parent / "i2c-9")
+            return "VCP 10 C 64 100"
+
+        self.run.side_effect = reassign
+        with self.assertRaises(brightness_ctl.DisplayChanged):
+            brightness_ctl.brightness("DP-2", 30)
+        self.run.assert_called_once_with("ddcutil", "--bus", "4", "--terse", "getvcp", "10")
+
+    def test_failed_write_does_not_dim_a_replacement_monitor(self) -> None:
+        display = self.connect("card1-DP-2")
+        (display / "ddc").symlink_to(self.drm.parent / "i2c-4")
+        (display / "edid").write_bytes(b"a" * 128)
+
+        def replace_display(*args: str) -> str:
+            if "getvcp" in args:
+                return "VCP 10 C 64 100"
+            (display / "edid").write_bytes(b"b" * 128)
+            raise OSError("Monitor disconnected")
+
+        self.run.side_effect = replace_display
+        with self.assertRaises(brightness_ctl.DisplayChanged):
+            brightness_ctl.brightness("DP-2", 30)
+
+    def test_gpu_preference_follows_monitor_across_ports_and_can_be_cleared(self) -> None:
+        first = self.connect("card2-DP-4")
+        second = self.connect("card1-HDMI-A-1")
+        (self.drm / "card2-eDP-2/edid").write_bytes(bytes(128))
+        (first / "edid").write_bytes(b"a" * 128)
+        (second / "edid").write_bytes(b"b" * 128)
+        brightness_ctl.use_gpu("DP-4", True)
+        (first / "edid").write_bytes(b"b" * 128)
+        (second / "edid").write_bytes(b"a" * 128)
+        with self.assertRaisesRegex(ValueError, "GPU brightness"):
+            brightness_ctl.brightness("HDMI-A-1", 50)
+        self.run.assert_not_called()
+        self.run.return_value = "VCP 10 C 45 50"
+        self.assertEqual(brightness_ctl.brightness("DP-4"), 90)
+        brightness_ctl.use_gpu("HDMI-A-1", False)
+        self.assertEqual(brightness_ctl.brightness("HDMI-A-1"), 90)
 
     def test_no_bus_link_requires_a_unique_edid(self) -> None:
         edid = bytes(range(128))
