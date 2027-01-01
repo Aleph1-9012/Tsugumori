@@ -124,7 +124,7 @@ TestCase {
     def test_panel_keeps_a_monitor_when_cursor_lookup_is_unavailable(self) -> None:
         source = (SHELL / "widgets/ControlCenter.qml").read_text()
         selection = source.split("    // ── Active screen detection ──", 1)[1].split(
-            "    onActiveMonitorChanged:", 1)[0].replace("Quickshell.screens", "screens")
+            "    Process {", 1)[0].replace("Quickshell.screens", "screens")
         self.check('''import QtQuick
 import QtTest
 TestCase {

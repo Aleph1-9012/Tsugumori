@@ -86,12 +86,24 @@ same keys to move through its controls.
 
 Choose Brightness to adjust the monitor where the Control Center opened. Drag
 or scroll over the slider, or use the left and right keys. The slider reads
-the current hardware level each time you open the Control Center.
+the current hardware level on displays with working brightness controls.
 
-External monitors need DDC/CI enabled in the monitor's own menu. If Brightness
-shows **Unavailable**, run `ddcutil detect` to check whether your user can
-access that monitor. The slider stays disabled if it can't identify or
-control the display.
+For hardware control, enable DDC/CI in the external monitor's menu. If a
+monitor rejects brightness commands, its slider switches to **GPU** for
+that connection. GPU brightness dims the image on that screen only. It
+leaves the physical backlight unchanged. Set the slider to 100% to restore
+the original image. Disconnecting the screen or reloading Quickshell also
+clears the adjustment.
+
+If brightness commands make a display disconnect, use `hyprctl monitors`
+to find its output name. Run the following with your output in place of
+`DP-1` to skip DDC/CI for that monitor. Replace `--prefer-gpu` with
+`--auto` to retry hardware control. Reconnect the screen or reload
+Quickshell after changing the preference.
+
+```sh
+python3 "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/scripts/brightness_ctl.py" --prefer-gpu DP-1
+```
 
 Selecting a notification history entry once expands it. Selecting it again
 runs the app's default action if it has one and removes the entry; the ×

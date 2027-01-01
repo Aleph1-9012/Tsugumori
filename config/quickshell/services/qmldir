@@ -1,5 +1,6 @@
 module Services
 ShellIpc 1.0 ShellIpc.qml
 WifiService 1.0 WifiService.qml
+BrightnessOutput 1.0 BrightnessOutput.qml
 PlayerService 1.0 PlayerService.qml
 singleton AppCatalog 1.0 AppCatalog.qml
